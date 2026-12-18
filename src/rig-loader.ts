@@ -118,7 +118,11 @@ export async function loadRig(opts: {
     throw new Error(
       `Failed to import rig from ${source.input}: ${
         e instanceof Error ? e.message : String(e)
-      }`,
+      }` +
+        (fetched
+          ? "\n  A rig loaded from a web address must be self-contained: its imports" +
+            "\n  have to be jsr:, npm: or absolute URLs, not relative paths."
+          : ""),
     );
   } finally {
     if (fetched) await Deno.remove(fetched).catch(() => {});
@@ -189,13 +193,21 @@ export function toImportUrl(input: string, cwd: string): string {
  * Deno picks the right loader. The caller removes the file.
  */
 async function fetchToTempFile(url: string): Promise<string> {
-  const res = await fetch(url);
+  // A stalled server must not hang the CLI.
+  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) {
     await res.body?.cancel();
     throw new Error(`HTTP ${res.status} fetching ${url}`);
   }
-  const ext = new URL(url).pathname.match(/\.(ts|mts|js|mjs)$/)?.[0] ?? ".ts";
+  const source = await res.text();
+  const ext = new URL(url).pathname.match(/\.(ts|mts|tsx|js|mjs|jsx)$/)?.[0] ??
+    ".ts";
   const path = await Deno.makeTempFile({ prefix: "bnd-rig-", suffix: ext });
-  await Deno.writeTextFile(path, await res.text());
+  try {
+    await Deno.writeTextFile(path, source);
+  } catch (e) {
+    await Deno.remove(path).catch(() => {});
+    throw e;
+  }
   return path;
 }
