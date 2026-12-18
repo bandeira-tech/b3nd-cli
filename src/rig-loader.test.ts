@@ -201,3 +201,34 @@ Deno.test("loadRig: default export not rig-shaped throws", async () => {
   await writeRig(cwd, STUB_BAD_SHAPE);
   await assertRejects(() => loadRig({ cwd }), Error, "not a Rig");
 });
+
+Deno.test("loadRig: a rig at a web address is fetched to a file and imported", async () => {
+  const source =
+    `export default { send() {}, receive() {}, read() {}, from: "the web" };`;
+  let hits = 0;
+  const server = Deno.serve(
+    { port: 0, hostname: "127.0.0.1", onListen: () => {} },
+    (req) => {
+      hits++;
+      return new URL(req.url).pathname === "/demo.rig.ts"
+        ? new Response(source, { headers: { "content-type": "video/mp2t" } })
+        : new Response("Not Found", { status: 404 });
+    },
+  );
+  const { port } = server.addr as Deno.NetAddr;
+  try {
+    const { rig, source: resolved } = await loadRig({
+      explicit: `http://127.0.0.1:${port}/demo.rig.ts`,
+    });
+    assertEquals((rig as unknown as { from: string }).from, "the web");
+    assertEquals(resolved.origin, "explicit");
+    assertEquals(hits, 1);
+    await assertRejects(
+      () => loadRig({ explicit: `http://127.0.0.1:${port}/missing.rig.ts` }),
+      Error,
+      "HTTP 404",
+    );
+  } finally {
+    await server.shutdown();
+  }
+});

@@ -97,12 +97,22 @@ export async function loadRig(opts: {
     configRig: opts.configRig,
   });
 
-  // Cache-bust so a re-run picks up edits without process restart caches.
-  const url = source.url + (source.url.includes("?") ? "&" : "?") +
-    `t=${Date.now()}`;
-
   let mod: { default?: unknown };
+  let fetched: string | undefined;
   try {
+    // A rig at a web address is fetched to a temporary file and imported
+    // from there. Importing it directly fails once bnd is installed from
+    // JSR: Deno does not let a JSR package import a non-JSR remote module.
+    // The rig must therefore be self-contained (its own imports are
+    // `jsr:`, `npm:` or absolute URLs, never relative paths).
+    let importUrl = source.url;
+    if (/^https?:\/\//.test(source.url)) {
+      fetched = await fetchToTempFile(source.url);
+      importUrl = toFileUrl(fetched).href;
+    }
+    // Cache-bust so a re-run picks up edits without process restart caches.
+    const url = importUrl + (importUrl.includes("?") ? "&" : "?") +
+      `t=${Date.now()}`;
     mod = await import(url);
   } catch (e) {
     throw new Error(
@@ -110,6 +120,8 @@ export async function loadRig(opts: {
         e instanceof Error ? e.message : String(e)
       }`,
     );
+  } finally {
+    if (fetched) await Deno.remove(fetched).catch(() => {});
   }
 
   if (mod.default === undefined) {
@@ -170,4 +182,20 @@ export function toImportUrl(input: string, cwd: string): string {
   if (/^(jsr|npm|https?|file):/i.test(input)) return input;
   const abs = isAbsolute(input) ? input : resolve(cwd, input);
   return toFileUrl(abs).href;
+}
+
+/**
+ * Download a rig module to a temporary file, keeping its extension so
+ * Deno picks the right loader. The caller removes the file.
+ */
+async function fetchToTempFile(url: string): Promise<string> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`HTTP ${res.status} fetching ${url}`);
+  }
+  const ext = new URL(url).pathname.match(/\.(ts|mts|js|mjs)$/)?.[0] ?? ".ts";
+  const path = await Deno.makeTempFile({ prefix: "bnd-rig-", suffix: ext });
+  await Deno.writeTextFile(path, await res.text());
+  return path;
 }
